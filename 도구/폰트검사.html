@@ -155,17 +155,57 @@ async function read(d){const f=blank(),shots={};let p=0;
   for(let i=0;i<g.a.length;i++)g.a[i]*=255;
   cells.forEach((b,i)=>{const c=p*108+i,q=finger(f,c,g.a,g.w,b);if(q&&SI.includes(c))shots[c]=thumb(g.c,q)});p++}
  if(!p)throw Error('한글 500자 글자표를 찾지 못했습니다');return {...d,f,shots,pages:p}}
+// ── 자르기 어려운 도면 ── 글자나 줄이 맞닿은 도면, 칸선이 있거나 획이 옅은 도면의 첫 장을 자른다. 맞게 잘렸는지는 aligned로 따로 확인한다
+function cutline(v,lo,hi,n){const q=Math.max(1,Math.floor((hi-lo)/700)),m=Math.floor((hi-lo)/q),E=m/n,u=new Float64Array(m+1);let peak=0;for(let i=0;i<=m;i++){let t=0;for(let k=0;k<q;k++)t+=v[Math.min(hi-1,lo+i*q+k)];u[i]=t;peak=Math.max(peak,t)}
+ let cost=new Float64Array(m+1).fill(Infinity);cost[0]=0;const from=[];
+ for(let k=1;k<=n;k++){const nx=new Float64Array(m+1).fill(Infinity),fr=new Int32Array(m+1);
+  for(let e=k===n?m:1;e<=m;e++)for(let b=Math.max(0,Math.floor(e-E*1.6));b<=e-E*.45;b++){const c=cost[b]+((e-b-E)/E)**2*2+(k===n?0:u[e]/peak*3);if(c<nx[e]){nx[e]=c;fr[e]=b}}cost=nx;from.push(fr)}
+ if(cost[m]===Infinity)return null;const out=[hi];for(let k=n-1,e=m;k>=0;k--){e=from[k][e];out.unshift(lo+e*q)}return out}
+async function loose(file,n=12){const g=await createImageBitmap(file),w=g.width,h=g.height,c=new OffscreenCanvas(w,h),x=c.getContext('2d',{willReadFrequently:true});x.fillStyle='#fff';x.fillRect(0,0,w,h);x.drawImage(g,0,0);g.close();
+ const d=x.getImageData(0,0,w,h).data,N=w*h,v=new Uint8Array(N),H0=new Float64Array(256);for(let i=0;i<N;i++){v[i]=d[i*4]*.299+d[i*4+1]*.587+d[i*4+2]*.114;H0[v[i]]++}
+ // 먹과 종이를 가장 잘 나누는 밝기를 찾는다
+ let all=0;for(let i=0;i<256;i++)all+=i*H0[i];let n0=0,s0=0,best=-1,T0=128;for(let i=0;i<255;i++){n0+=H0[i];s0+=i*H0[i];if(!n0||n0===N)continue;const z=n0*(N-n0)*(s0/n0-(all-s0)/(N-n0))**2;if(z>best){best=z;T0=i}}
+ T0=Math.max(100,Math.min(225,T0));const a=new Uint8Array(N);for(let i=0;i<N;i++)a[i]=v[i]<=T0?1:0;
+ // 글자보다 훨씬 긴 가로줄, 세로줄은 칸선이다
+ const kill=[];for(let y=0;y<h;y++)for(let i=0,s=0;i<=w;i++)if(i===w||!a[y*w+i]){if(i-s>w*.3)for(let k=s;k<i;k++)kill.push(y*w+k);s=i+1}
+ for(let i=0;i<w;i++)for(let y=0,s=0;y<=h;y++)if(y===h||!a[y*w+i]){if(y-s>h*.2)for(let k=s;k<y;k++)kill.push(k*w+i);s=y+1}
+ for(const k of kill)a[k]=0;
+ let L=0,Rr=w,Tt=0,B=h;const proj=(l,r,t,b,vert)=>{const o=new Uint32Array(vert?w:h);for(let y=t;y<b;y++)for(let i=l;i<r;i++)if(a[y*w+i])o[vert?i:y]++;return o};
+ // 가장자리에 떨어져 있는 재단 표시와 얼룩을 뺀다
+ for(let k=0;k<3;k++)for(const vert of [true,false]){const o=proj(L,Rr,Tt,B,vert),r=runs(o);if(!r.length)return null;const sum=r.map(q=>{let t=0;for(let i=q[0];i<q[1];i++)t+=o[i];return t}),lim=sum.reduce((p,q)=>p+q)/(vert?9:n)*.12;let i=0,j=r.length-1;while(i<j&&sum[i]<lim&&r[i+1][0]-r[i][1]>3)i++;while(j>i&&sum[j]<lim&&r[j][0]-r[j-1][1]>3)j--;if(vert){L=r[i][0];Rr=r[j][1]}else{Tt=r[i][0];B=r[j][1]}}
+ const ys=cutline(proj(L,Rr,Tt,B,false),Tt,B,n);if(!ys)return null;const col=proj(L,Rr,Tt,B,true),gx=cutline(col,L,Rr,9);if(!gx)return null;
+ let avg=0;for(let i=L;i<Rr;i++)avg+=col[i];avg/=Rr-L;const fixed=gx.slice(1,-1).reduce((t,i)=>t+col[i],0)/8<avg*.12,xs=[];
+ for(let j=0;j<n;j++){if(fixed){xs.push(gx);continue}const o=proj(L,Rr,ys[j],ys[j+1],true),r=runs(o);if(!r.length)return null;const q=cutline(o,r[0][0],r[r.length-1][1],9);if(!q)return null;xs.push(q)}
+ // 이어진 먹 덩어리는 가운데가 들어 있는 칸에 통째로 준다. 칸보다 큰 덩어리는 맞닿은 글자이므로 선에서 자른다
+ const cell=(X,Y)=>{let j=0;while(j<n-1&&Y>=ys[j+1])j++;let i=0;while(i<8&&X>=xs[j][i+1])i++;return j*9+i},parts=Array.from({length:n*9},()=>[]),st=[],ch=(B-Tt)/n;
+ for(let y=Tt;y<B;y++)for(let i=L;i<Rr;i++){if(a[y*w+i]!==1)continue;st.push(y*w+i);a[y*w+i]=2;const px=[];let l=i,r=i,t=y,b=y;while(st.length){const k=st.pop(),X=k%w,Y=(k-X)/w;px.push(k);if(X<l)l=X;if(X>r)r=X;if(Y<t)t=Y;if(Y>b)b=Y;for(let q=-1;q<2;q++)for(let u=-1;u<2;u++){const X1=X+u,Y1=Y+q,m=Y1*w+X1;if(X1>=L&&X1<Rr&&Y1>=Tt&&Y1<B&&a[m]===1){a[m]=2;st.push(m)}}}
+  if(px.length<12)continue;const id=cell((l+r)/2,(t+b)/2),J=Math.floor(id/9),I=id%9,cw=xs[J][I+1]-xs[J][I];if(r-l<cw*1.25&&b-t<ch*1.25)for(const k of px)parts[id].push(k);else for(const k of px)parts[cell(k%w,Math.floor(k/w))].push(k)}
+ const f=blank(),shots={};
+ for(let c0=0;c0<n*9;c0++){const P=parts[c0];if(P.length<20)return null;let l=w,r=0,t=h,b=0;for(const k of P){const X=k%w,Y=(k-X)/w;if(X<l)l=X;if(X>r)r=X;if(Y<t)t=Y;if(Y>b)b=Y}const bw=r-l+1,bh=b-t+1,m=new Uint8Array(bw*bh);for(const k of P){const X=k%w;m[((k-X)/w-t)*bw+X-l]=255}
+  finger(f,c0,m,bw,[0,0,bw,bh]);if(n<12||SI.includes(c0)){const o=new OffscreenCanvas(bw,bh),z=o.getContext('2d'),im=z.createImageData(bw,bh);for(let k=0;k<m.length;k++)im.data[k*4+3]=m[k];z.putImageData(im,0,0);shots[c0]=thumb(o,[0,0,bw,bh])}}
+ return {f,shots,pages:1}}
+// 이미 잘 잘린 다른 도면들과 견줘, 줄마다 같은 글자끼리가 옆 글자나 다른 줄보다 닮았는지 센다(12줄 중 맞는 줄 수)
+function aligned(f,refs){let ok=0;const at=(j,k,sh)=>{let t=0;for(const r of refs)if(r.f!==f)for(let i=0;i<9;i++)t+=Math.max(0,one(f,j*9+i,r.f,k*9+(i+sh)%9));return t};
+ for(let j=0;j<12;j++){const me=at(j,j,0);let good=true;for(let sh=1;sh<9&&good;sh++)if(at(j,j,sh)>=me)good=false;for(let k=0;k<12&&good;k++)if(k!==j&&at(j,k,0)>=me)good=false;if(good)ok++}return ok}
+// 한 줄이 빠진 도면이면 빠진 줄을 비워 두고 나머지 줄을 제자리로 옮긴다
+function gap(r,m){const f=blank(),shots={};for(let c=0;c<99;c++){const to=c<m*9?c:c+9;f.r[to]=r.f.r[c];f.w.set(r.f.w.subarray(c*NW,(c+1)*NW),to*NW);if(SI.includes(to))shots[to]=r.shots[c]}return {f,shots,pages:1}}
+async function rescue(files,refs){for(const f of files.slice(0,3))try{const r=await loose(f);if(r&&aligned(r.f,refs)>=9)return r;const q=await loose(f,11);let top=9,win=null;if(q)for(let m=0;m<12;m++){const z=gap(q,m),n=aligned(z.f,refs);if(n>top){top=n;win=z}}if(win)return win}catch{}return null}
 function csv(t){const rows=[];let r=[],s='',q=false;for(let i=0;i<t.length;i++){const c=t[i];if(q){if(c==='"'){if(t[i+1]==='"'){s+='"';i++}else q=false}else s+=c}else if(c==='"')q=true;else if(c===','){r.push(s);s=''}else if(c==='\n'){r.push(s);rows.push(r);r=[];s=''}else if(c!=='\r')s+=c}
  if(s||r.length){r.push(s);rows.push(r)}const h=(rows.shift()||[]).map(k=>k.replace(/^\uFEFF/,''));return rows.map(v=>Object.fromEntries(h.map((k,i)=>[k,v[i]||''])))}
 async function load(files){const info=new Map(),groups=new Map();
  for(const f of files){if(f.name.normalize('NFC')==='목록.csv')try{for(const r of csv(await f.text()))info.set(r.applicationNumber+'/'+r.designNumber,r)}catch{}
-  if(!/\.jpe?g$/i.test(f.name))continue;const dir=(f.webkitRelativePath||f.name).split('/').slice(0,-1).pop()||'',no=f.name.includes('_')?f.name.slice(0,f.name.lastIndexOf('_')):'',k=dir+'/'+no;if(!groups.has(k))groups.set(k,{key:k,no:dir,files:[]});groups.get(k).files.push(f)}
+  if(!/\.(jpe?g|png)$/i.test(f.name))continue;const dir=(f.webkitRelativePath||f.name).split('/').slice(0,-1).pop()||'',no=f.name.includes('_')?f.name.slice(0,f.name.lastIndexOf('_')):'',k=dir+'/'+no;if(!groups.has(k))groups.set(k,{key:k,no:dir,files:[]});groups.get(k).files.push(f)}
  const had=new Set(designs.map(d=>d.key)),todo=[...groups.values()].filter(g=>!had.has(g.key));let n=0,skip=0;fails=fails.filter(q=>!groups.has(q.key));
- if(!groups.size)throw Error('고른 폴더에 도면 그림(JPG)이 없습니다');
+ if(!groups.size)throw Error('고른 폴더에 도면 그림(JPG, PNG)이 없습니다');
  for(const g of todo){say(`도면을 읽는 중… ${++n}/${todo.length}`);await tick();g.info=info.get(g.key);
   if(g.info&&/영문|숫자|기호|특수|한자|한문|일본|라틴|아라비아|중국/.test(g.info.articleName)&&!g.info.articleName.includes('한글')){skip++;continue}
-  g.files.sort((a,b)=>a.name.localeCompare(b.name,'en',{numeric:true}));try{designs.push(await read(g))}catch(e){fails.push({key:g.key,text:`${g.no}${g.info?' '+g.info.applicantName:''}: ${e.message}`})}}
- designs.forEach(d=>delete d.files);if(info.size)listed=new Set([...info.values()].filter(r=>r.applicationStatus==='등록'&&r.articleName.includes('한글')).map(r=>r.applicationNumber)).size;return {skip,info:info.size}}
+  g.files.sort((a,b)=>a.name.localeCompare(b.name,'en',{numeric:true}));try{designs.push(await read(g))}catch(e){fails.push({g,key:g.key,text:`${g.no}${g.info?' '+g.info.applicantName:''}: ${e.message}`})}}
+ // 잘 잘린 도면이 충분하면 그것을 기준으로 삼아, 못 자른 도면을 다시 자르고 보통 한글과 너무 다른 글자체를 가려낸다
+ const refs=designs.filter((_,i)=>i%Math.ceil(designs.length/24)===0);
+ if(refs.length>=10){const redo=fails.filter(q=>q.g),odd=designs.filter(d=>d.files&&aligned(d.f,refs)<6);let k=0;
+  designs=designs.filter(d=>!odd.includes(d));for(const d of odd)redo.push({g:d,key:d.key,text:`${d.no}${d.info?' '+title(d):''}: 보통 한글과 모양이 많이 달라 점수로 비교하기 어렵습니다`});
+  fails=fails.filter(q=>!q.g);for(const q of redo){say(`자르기 어려운 도면을 다시 읽는 중… ${++k}/${redo.length}`);await tick();const r=await rescue(q.g.files,refs);if(r)designs.push({...q.g,...r});else fails.push(q)}}
+ fails=fails.map(q=>({key:q.key,text:q.text}));designs.forEach(d=>delete d.files);if(info.size)listed=new Set([...info.values()].filter(r=>r.applicationStatus==='등록'&&r.articleName.includes('한글')).map(r=>r.applicationNumber)).size;return {skip,info:info.size}}
 // ── 비교 ── 획을 굵게·얇게, 좌우로 기울인 모양까지 견줘 가장 높은 점수를 쓴다(유사도검사와 같은 방식)
 function slide(a,r,max){const f=max?Math.max:Math.min,t=new Uint8Array(W*H),o=new Uint8Array(W*H);
  for(let y=0;y<H;y++)for(let x=0;x<W;x++){let m=a[y*W+x];for(let k=Math.max(0,x-r),e=Math.min(W-1,x+r);k<=e;k++)m=f(m,a[y*W+k]);t[y*W+x]=m}

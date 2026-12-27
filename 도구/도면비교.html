@@ -101,9 +101,9 @@ function csv(t){const rows=[];let r=[],s='',q=false;for(let i=0;i<t.length;i++){
  if(s||r.length){r.push(s);rows.push(r)}const h=(rows.shift()||[]).map(k=>k.replace(/^\uFEFF/,''));return rows.map(v=>Object.fromEntries(h.map((k,i)=>[k,v[i]||''])))}
 async function load(files){const info=new Map(),groups=new Map();
  for(const f of files){if(f.name.normalize('NFC')==='목록.csv')try{for(const r of csv(await f.text()))info.set(r.applicationNumber+'/'+r.designNumber,r)}catch{}
-  if(!/\.jpe?g$/i.test(f.name))continue;const dir=(f.webkitRelativePath||f.name).split('/').slice(0,-1).pop()||'',no=f.name.includes('_')?f.name.slice(0,f.name.lastIndexOf('_')):'',k=dir+'/'+no;if(!groups.has(k))groups.set(k,{key:k,no:dir,files:[]});groups.get(k).files.push(f)}
+  if(!/\.(jpe?g|png)$/i.test(f.name))continue;const dir=(f.webkitRelativePath||f.name).split('/').slice(0,-1).pop()||'',no=f.name.includes('_')?f.name.slice(0,f.name.lastIndexOf('_')):'',k=dir+'/'+no;if(!groups.has(k))groups.set(k,{key:k,no:dir,files:[]});groups.get(k).files.push(f)}
  const had=new Set(designs.map(d=>d.key)),todo=[...groups.values()].filter(g=>!had.has(g.key));let n=0,skip=0;fails=fails.filter(q=>!groups.has(q.key));
- if(!groups.size)throw Error('고른 폴더에 도면 그림(JPG)이 없습니다');
+ if(!groups.size)throw Error('고른 폴더에 도면 그림(JPG, PNG)이 없습니다');
  for(const g of todo){say(`도면을 읽는 중… ${++n}/${todo.length}`);await tick();g.info=info.get(g.key);
   if(g.info&&/영문|숫자|기호|특수|한자|한문|일본|라틴|아라비아|중국/.test(g.info.articleName)&&!g.info.articleName.includes('한글')){skip++;continue}
   g.files.sort((a,b)=>a.name.localeCompare(b.name,'en',{numeric:true}));try{designs.push(await read(g))}catch(e){fails.push({key:g.key,text:`${g.no}${g.info?' '+g.info.applicantName:''}: ${e.message}`})}}

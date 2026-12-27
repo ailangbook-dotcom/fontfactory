@@ -10,7 +10,7 @@
 무료 한도는 매월 1,000회라 한 번에 쓸 횟수를 --최대호출로 막는다(도면 내려받기도 1회로 센다).
 받은 도면은 내부 비교용이므로 저장소에 올리지 않는다.
 """
-import argparse, csv, os, pathlib, re, sys, time, urllib.parse, urllib.request
+import argparse, csv, os, pathlib, re, struct, sys, time, urllib.parse, urllib.request, zlib
 import xml.etree.ElementTree as ET
 
 BASE = "https://plus.kipris.or.kr/kipo-api/kipi/designInfoSearchService/"
@@ -41,6 +41,33 @@ def call(op, limit, **q):
         sys.exit(f"API 오류 {code}: {root.findtext('.//resultMsg')}")
     time.sleep(0.2)
     return root
+
+
+def tiff_to_png(b):
+    """일부 도면은 이름만 jpg이고 압축 없는 흑백 TIFF라 브라우저가 못 읽는다. PNG로 바꾸고, 다른 형식이면 None."""
+    try:
+        if b[:4] != b"II*\0":
+            return None
+        at, = struct.unpack_from("<I", b, 4)
+        tag = {}
+        for i in range(struct.unpack_from("<H", b, at)[0]):
+            t, kind, n = struct.unpack_from("<HHI", b, at + 2 + i * 12)
+            tag[t] = (n, struct.unpack_from("<H" if kind == 3 else "<I", b, at + 10 + i * 12)[0])
+        w, h, bits, comp, photo = (tag[t][1] for t in (256, 257, 258, 259, 262))
+        start, size = tag[273], (w + 7) // 8
+        if bits != 1 or comp != 1 or photo not in (0, 1) or start[0] != 1 or tag.get(266, (1, 1))[1] != 1:
+            return None
+        data = b[start[1]:start[1] + size * h]
+        if len(data) != size * h:
+            return None
+        if photo == 0:  # 0이 흰색인 그림은 뒤집는다
+            data = bytes(255 - v for v in data)
+        raw = b"".join(b"\0" + data[y * size:(y + 1) * size] for y in range(h))
+        chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 1, 0, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    except (struct.error, KeyError):
+        return None
 
 
 def fetch_list(o, out):
@@ -85,7 +112,7 @@ def main():
         rows = fetch_list(o, out)
     pick = [r for r in rows if r["applicationStatus"] == o.상태 and (not o.한글만 or "한글" in r["articleName"])]
     todo = [no for no in dict.fromkeys(r["applicationNumber"] for r in pick)
-            if re.fullmatch(r"\d{13}", no) and not any((out / no).glob("*.jpg"))]
+            if re.fullmatch(r"\d{13}", no) and not any(p.suffix in (".jpg", ".png") for p in (out / no).glob("*"))]
     print(f"{o.상태} 상태 {len(pick)}건 중 아직 받지 않은 것 {len(todo)}건")
     for no in todo[:o.도면]:
         d = out / no
@@ -111,15 +138,18 @@ def main():
         got = {}
         for name, u in urls.items():
             body = fetch(u, o.최대호출)
+            kind = "jpg"
             if not body.startswith(b"\xff\xd8"):
-                print(no, name, "그림이 아닌 응답이라 건너뜀")
+                body, kind = tiff_to_png(body), "png"
+            if not body:
+                print(no, name, "읽을 수 있는 그림이 아니라 건너뜀")
                 continue
-            got[name] = body
+            got[f"{name}.{kind}"] = body
         # 한도에 걸려 멈춰도 반쪽짜리 폴더가 남지 않게 다 받은 뒤 저장한다
         if got:
             d.mkdir(exist_ok=True)
         for name, body in got.items():
-            (d / f"{name}.jpg").write_bytes(body)
+            (d / name).write_bytes(body)
         print(no, f"도면 {len(got)}장")
     print(f"도면 내려받기를 합쳐 {calls}회 호출")
 
