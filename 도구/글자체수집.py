@@ -5,6 +5,8 @@
   python3 도구/글자체수집.py --out 저장폴더            # 목록만
   python3 도구/글자체수집.py --out 저장폴더 --도면 5   # 앞에서 5건의 도면까지
   python3 도구/글자체수집.py --out 저장폴더 --도면 5 --목록재사용   # 받아 둔 목록.csv 사용
+  python3 도구/글자체수집.py --out 저장폴더 --도면 400 --한글만 --첫장만 --최대호출 900   # 한 건에 2회만 써서 많이 받기
+이미 받은 도면은 건너뛰므로 다음 달에 같은 명령으로 이어서 받을 수 있다.
 무료 한도는 매월 1,000회라 한 번에 쓸 횟수를 --최대호출로 막는다(도면 내려받기도 1회로 센다).
 받은 도면은 내부 비교용이므로 저장소에 올리지 않는다.
 """
@@ -67,6 +69,9 @@ def main():
     a.add_argument("--도면", type=int, default=0)
     a.add_argument("--최대호출", type=int, default=50)
     a.add_argument("--목록재사용", action="store_true")
+    a.add_argument("--한글만", action="store_true", help="이름에 '한글'이 든 것만")
+    a.add_argument("--첫장만", action="store_true", help="글자표 첫 장(108자)만 받기")
+    a.add_argument("--상태", default="등록", help="등록, 소멸 등 목록의 상태 이름")
     o = a.parse_args()
     if not os.environ.get("KIPRIS_KEY"):
         sys.exit("환경 변수 KIPRIS_KEY가 없습니다.")
@@ -78,12 +83,12 @@ def main():
         print(f"받아 둔 목록 {len(rows)}건 사용")
     else:
         rows = fetch_list(o, out)
-    live = [r for r in rows if r["applicationStatus"] == "등록"]
-    for no in list(dict.fromkeys(r["applicationNumber"] for r in live))[:o.도면]:
-        if not re.fullmatch(r"\d{13}", no):
-            continue
+    pick = [r for r in rows if r["applicationStatus"] == o.상태 and (not o.한글만 or "한글" in r["articleName"])]
+    todo = [no for no in dict.fromkeys(r["applicationNumber"] for r in pick)
+            if re.fullmatch(r"\d{13}", no) and not any((out / no).glob("*.jpg"))]
+    print(f"{o.상태} 상태 {len(pick)}건 중 아직 받지 않은 것 {len(todo)}건")
+    for no in todo[:o.도면]:
         d = out / no
-        d.mkdir(exist_ok=True)
         # 실제 응답이 같은 도면을 두 번 담는 경우가 있어 디자인 번호와 그림 이름이 같으면 한 번만 받는다
         urls = {}
         for item in call("getSixImageInfoSearch", o.최대호출, applicationNumber=no).iter("item"):
@@ -95,15 +100,27 @@ def main():
                     u = "https" + u[4:]
                 if u.startswith("https://plus.kipris.or.kr/"):
                     urls.setdefault(re.sub(r"[^0-9A-Za-z_-]", "_", f"{design}_{name.rsplit('.', 1)[0]}"), u)
-        n = 0
+        if o.첫장만:
+            # 디자인마다 글자표 첫 장을 고른다. 옛 도면은 400이 대표 글자, 401이 첫 장이고 요즘 도면은 000이 첫 장이다
+            first = {}
+            for name in sorted(urls):
+                k, _, no_ = name.rpartition("_")
+                if k not in first or no_ == "401":
+                    first[k] = name
+            urls = {name: urls[name] for name in first.values()}
+        got = {}
         for name, u in urls.items():
             body = fetch(u, o.최대호출)
             if not body.startswith(b"\xff\xd8"):
                 print(no, name, "그림이 아닌 응답이라 건너뜀")
                 continue
+            got[name] = body
+        # 한도에 걸려 멈춰도 반쪽짜리 폴더가 남지 않게 다 받은 뒤 저장한다
+        if got:
+            d.mkdir(exist_ok=True)
+        for name, body in got.items():
             (d / f"{name}.jpg").write_bytes(body)
-            n += 1
-        print(no, f"도면 {n}장")
+        print(no, f"도면 {len(got)}장")
     print(f"도면 내려받기를 합쳐 {calls}회 호출")
 
 
